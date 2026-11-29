@@ -236,14 +236,18 @@ async function selectExactModel(
     await clickPoint(Input, state.viewToggle);
     // Observed 2026-11-29: the menu grows to the advanced height after the view switches, so
     // lower rows stay clipped for a moment. Wait (bounded) until the target row itself is
-    // clickable; a row that never becomes clickable still fails below.
-    state = await waitForPickerState(
-      Runtime,
-      (next) =>
-        next.menuBound &&
-        next.view === "advanced" &&
-        next.rows.some((row) => row.title === label && row.hit),
-    );
+    // clickable at the same point on two reads in a row, so the click does not land mid-motion;
+    // a row that never settles still fails below.
+    let previous: { x: number; y: number } | null = null;
+    state = await waitForPickerState(Runtime, (next) => {
+      const target =
+        next.menuBound && next.view === "advanced"
+          ? next.rows.find((row) => row.title === label && row.hit)
+          : undefined;
+      const settled = target !== undefined && previous?.x === target.x && previous.y === target.y;
+      previous = target ? { x: target.x, y: target.y } : null;
+      return settled;
+    });
     if (!state.menuBound || state.view !== "advanced") {
       await closePicker(Runtime, Input);
       return pickerFailure("view-not-advanced", { view: state.view, ...state.diagnostic });
