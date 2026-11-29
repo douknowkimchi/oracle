@@ -1707,6 +1707,36 @@ describe("exact model selection on the observed picker (GPT-6)", () => {
     });
   });
 
+  describe("advanced view still growing after the switch (observed 2026-11-29)", () => {
+    it("waits until the target row is clickable, then selects it", async () => {
+      const { dom, Runtime, Input, logger } = setupPicker({
+        models: [{ label: "GPT-6.2" }, { label: "GPT-6" }, { label: "GPT-5.6 Sol" }],
+        checkedModel: "GPT-6.2",
+        advancedClippedRows: { labels: ["GPT-6", "GPT-5.6 Sol"], lookups: 3 },
+      });
+
+      await expect(
+        ensureModelSelection(Runtime, "GPT-6", logger, "select", { input: Input }),
+      ).resolves.toMatchObject({ resolvedLabel: "GPT-6", status: "switched", verified: true });
+      expect(dom.checkedModels()).toEqual(["GPT-6"]);
+      expect(dom.clicks.filter((label) => label === "GPT-6")).toHaveLength(1);
+    });
+
+    it("fails without clicking any model when the row never becomes clickable", async () => {
+      const { dom, Runtime, Input, logger } = setupPicker({
+        models: [{ label: "GPT-6.2" }, { label: "GPT-6" }],
+        checkedModel: "GPT-6.2",
+        advancedClippedRows: { labels: ["GPT-6"], lookups: Number.POSITIVE_INFINITY },
+      });
+
+      await expect(
+        ensureModelSelection(Runtime, "GPT-6", logger, "select", { input: Input }),
+      ).rejects.toThrow(/option not clickable/);
+      expect(dom.checkedModels()).toEqual(["GPT-6.2"]);
+      expect(dom.clicks.filter((label) => label.startsWith("GPT-"))).toEqual([]);
+    });
+  });
+
   describe("rows with a stacked subtitle (observed 2026-11-29)", () => {
     const retiringSol = {
       label: "GPT-5.6 Sol",

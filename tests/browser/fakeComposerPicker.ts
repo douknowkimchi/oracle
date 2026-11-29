@@ -210,6 +210,12 @@ export interface FakePickerOptions {
   afterModelClick?: "simple" | "close";
   /** The menu reopens in the advanced view (unobserved; exercises the effort reopen path). */
   reopenInAdvanced?: boolean;
+  /**
+   * Observed 2026-11-29: the menu grows to the advanced height after the view switches, so rows
+   * low in the list stay clipped for a moment. Each listed row answers its first `lookups`
+   * hit tests after the switch with the menu (Infinity: it never becomes clickable).
+   */
+  advancedClippedRows?: { labels: string[]; lookups: number };
   /** Effort row locked even in the simple view (data-locked="true"). */
   sliderAlwaysDisabled?: boolean;
   /** Power row carries aria-disabled="true" while the view is simple. */
@@ -258,6 +264,7 @@ export class FakePickerDom {
   readonly list: FakeElement;
   readonly listItem: FakeElement | null = null;
   menuOpen = false;
+  private clippedLookups = new Map<string, number>();
   private revertCount = 0;
   private ceilingRefusals = 0;
   private flashed = false;
@@ -412,6 +419,11 @@ export class FakePickerDom {
     if (!hit) return null;
     const row = this.modelRows.find(({ row: candidate }) => candidate.contains(hit));
     if (row && this.view === "simple") return this.powerRow ?? this.viewToggle;
+    const clipped = row ? (this.clippedLookups.get(row.label) ?? 0) : 0;
+    if (row && clipped > 0) {
+      this.clippedLookups.set(row.label, clipped - 1);
+      return this.menu;
+    }
     return hit;
   }
 
@@ -454,7 +466,11 @@ export class FakePickerDom {
   }
 
   showAdvanced(): void {
-    if (this.view === "simple") this.setView("advanced");
+    if (this.view !== "simple") return;
+    this.setView("advanced");
+    const clipping = this.options.advancedClippedRows;
+    if (!clipping) return;
+    for (const label of clipping.labels) this.clippedLookups.set(label, clipping.lookups);
   }
 
   private setView(view: "simple" | "advanced"): void {
