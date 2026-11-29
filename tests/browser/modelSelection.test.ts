@@ -1770,7 +1770,7 @@ describe("exact model selection on the observed picker (GPT-6)", () => {
     it("rejects a subtitled row with text outside the stack", async () => {
       const { Runtime, Input } = setupPicker({
         models: [
-          { label: "GPT-6", stackedLines: ["GPT-6", "Newest"], descriptionSpan: "Pro" },
+          { label: "GPT-6", stackedLines: ["GPT-6", "Newest"], descriptionOutside: "Pro" },
           { label: "GPT-5.6 Sol" },
         ],
         checkedModel: "GPT-6",
