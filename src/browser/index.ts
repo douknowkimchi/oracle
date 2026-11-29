@@ -1815,7 +1815,18 @@ export async function runBrowserMode(options: BrowserRunOptions): Promise<Browse
     }
     const imageArtifactMinTurnIndex = baselineTurns;
     if (deepResearch) {
-      await raceWithDisconnect(waitForResearchPlanAutoConfirm(Runtime, logger));
+      const researchScope = {
+        ignoredTargetKeys: deepResearchTargetKeys,
+        targetBaselineCaptured: deepResearchTargetBaselineCaptured,
+      };
+      await raceWithDisconnect(
+        waitForResearchPlanAutoConfirm(Runtime, logger, {
+          minTurnIndex: baselineTurns,
+          Page,
+          client,
+          ...researchScope,
+        }),
+      );
       const researchResult = await raceWithDisconnect(
         waitForDeepResearchCompletion(
           Runtime,
@@ -1824,10 +1835,7 @@ export async function runBrowserMode(options: BrowserRunOptions): Promise<Browse
           baselineTurns,
           Page,
           client,
-          {
-            ignoredTargetKeys: deepResearchTargetKeys,
-            targetBaselineCaptured: deepResearchTargetBaselineCaptured,
-          },
+          researchScope,
         ),
       );
       await updateConversationHint("post-deep-research", 15_000).catch(() => false);
@@ -3410,7 +3418,16 @@ async function runRemoteBrowserMode(
     }
     const imageArtifactMinTurnIndex = baselineTurns;
     if (deepResearch) {
-      await waitForResearchPlanAutoConfirm(Runtime, logger);
+      const researchScope = {
+        ignoredTargetKeys: deepResearchTargetKeys,
+        targetBaselineCaptured: deepResearchTargetBaselineCaptured,
+      };
+      await waitForResearchPlanAutoConfirm(Runtime, logger, {
+        minTurnIndex: baselineTurns,
+        Page,
+        client,
+        ...researchScope,
+      });
       const researchResult = await waitForDeepResearchCompletion(
         Runtime,
         logger,
@@ -3418,10 +3435,7 @@ async function runRemoteBrowserMode(
         baselineTurns,
         Page,
         client,
-        {
-          ignoredTargetKeys: deepResearchTargetKeys,
-          targetBaselineCaptured: deepResearchTargetBaselineCaptured,
-        },
+        researchScope,
       );
       await activeConversationUrlMonitor.update("post-deep-research", 15_000).catch(() => false);
       const durationMs = Date.now() - startedAt;

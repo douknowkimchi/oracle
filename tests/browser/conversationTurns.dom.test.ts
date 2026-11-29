@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import {
@@ -16,24 +15,7 @@ import { buildTabInspectionExpressionForTest } from "../../src/browser/liveTabs.
 import { __test__ as reattach } from "../../src/browser/reattach.js";
 import type { ChromeClient } from "../../src/browser/types.js";
 import { ASSISTANT_ROLE_SELECTOR } from "../../src/browser/constants.js";
-
-// These expressions run inside ChatGPT, so they are checked against real DOM in a real browser.
-// Set ORACLE_DOM_TEST_CHROME to a Chrome / chrome-headless-shell binary when none is installed
-// at a standard location. CI must provide one: the suite fails there instead of skipping.
-const chromePath = [
-  process.env.ORACLE_DOM_TEST_CHROME,
-  process.env.CHROME_PATH,
-  "/usr/bin/google-chrome",
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  "C:/Program Files/Google/Chrome/Application/chrome.exe",
-].find((candidate): candidate is string => Boolean(candidate && existsSync(candidate)));
-
-test.runIf(process.env.CI === "true")("CI provides a browser for the DOM suite", () => {
-  expect(chromePath, "set ORACLE_DOM_TEST_CHROME").toBeTruthy();
-});
+import { chromePath } from "./realChrome.js";
 
 const PROMPT =
   "Hospital name: Songpa Clinic. Official address: 236 Dongnam-ro. How do patients find it?";
@@ -91,7 +73,7 @@ describe.skipIf(!chromePath)("conversation turns in a real browser", () => {
     page.on("request", (request) => {
       void (request.url().startsWith("about:") ? request.continue() : request.abort());
     });
-  }, 30_000);
+  }, 60_000);
 
   afterAll(async () => {
     await browser?.close();
