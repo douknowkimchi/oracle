@@ -1,6 +1,5 @@
 import type { ChromeClient, BrowserLogger } from "../types.js";
 import {
-  ASSISTANT_ROLE_SELECTOR,
   DEEP_RESEARCH_PLUS_BUTTON,
   DEEP_RESEARCH_DROPDOWN_ITEM_TEXT,
   DEEP_RESEARCH_FRAME_TITLE,
@@ -336,83 +335,198 @@ async function waitForDeepResearchPill(
 }
 
 /**
- * After prompt submission, waits for the research plan to appear and
- * auto-confirm (~60s countdown + 10s safety margin).
+ * Where the research of this run lives: conversation turns from the pre-send baseline on, and
+ * Deep Research frames owned by those turns (or not in the pre-send target list). The plan wait
+ * and the completion monitor read the same scope so both judge the same answer and frame.
+ */
+export interface DeepResearchRunScope {
+  minTurnIndex?: number | null;
+  Page?: ChromeClient["Page"];
+  client?: ChromeClient;
+  ignoredTargetKeys?: readonly string[];
+  targetBaselineCaptured?: boolean;
+  requireScopedTargetOwner?: boolean;
+}
+
+function toMinTurnLiteral(minTurnIndex: number | null | undefined): number {
+  return typeof minTurnIndex === "number" && Number.isFinite(minTurnIndex) && minTurnIndex >= 0
+    ? Math.floor(minTurnIndex)
+    : -1;
+}
+
+/** Without a pre-send target list, a target counts only when its owner turn is new. */
+function requiresScopedTargetOwner(minTurnLiteral: number, scope: DeepResearchRunScope): boolean {
+  return (
+    scope.requireScopedTargetOwner === true ||
+    (minTurnLiteral >= 0 && scope.targetBaselineCaptured !== true)
+  );
+}
+
+// Plan and progress wording read only inside this run's answer or Deep Research frame.
+const RESEARCH_PLAN_PATTERN =
+  /research plan|start research|stop research|determining steps for creating a report/i;
+const RESEARCH_PROGRESS_PATTERN = /researching\.\.\.|reading sources|considering/i;
+
+/** Browser-context `(iframe) => boolean`: the frame is a Deep Research report frame. */
+function buildDeepResearchIframePredicate(): string {
+  const title = JSON.stringify(DEEP_RESEARCH_FRAME_TITLE.toLowerCase());
+  return `((frame) => {
+    const descriptor = String(frame.getAttribute('src') || '') + ' ' + String(frame.getAttribute('name') || '');
+    return /connector_openai_deep_research|deep-research/i.test(descriptor) ||
+      String(frame.getAttribute('title') || '').trim().toLowerCase() === ${title};
+  })`;
+}
+
+/**
+ * Reads this run's assistant messages only (turns at or after the baseline). No baseline means
+ * the run's answer cannot be told apart from older ones, so nothing is owned.
+ */
+function buildResearchPlanStateExpression(minTurnLiteral: number): string {
+  return `(() => {
+    const MIN_TURN_INDEX = ${minTurnLiteral};
+    if (MIN_TURN_INDEX < 0) return { owned: false };
+    const turnRole = ${buildConversationTurnRoleFunction()};
+    const isResearchFrame = ${buildDeepResearchIframePredicate()};
+    const turns = (${buildConversationTurnListExpression()})
+      .slice(MIN_TURN_INDEX)
+      .filter((turn) => turnRole(turn) === 'assistant');
+    if (turns.length === 0) return { owned: false };
+    const text = turns.map((turn) => turn.innerText || turn.textContent || '').join('\\n');
+    return {
+      owned: true,
+      planText: new RegExp(${JSON.stringify(RESEARCH_PLAN_PATTERN.source)}, 'i').test(text),
+      progressText: new RegExp(${JSON.stringify(RESEARCH_PROGRESS_PATTERN.source)}, 'i').test(text),
+      researchFrame: turns.some((turn) => Array.from(turn.querySelectorAll('iframe')).some(isResearchFrame)),
+    };
+  })()`;
+}
+
+interface ResearchPlanState {
+  planVisible: boolean;
+  executionStarted: boolean;
+}
+
+async function readResearchPlanState(
+  Runtime: ChromeClient["Runtime"],
+  scope: DeepResearchRunScope,
+  minTurnLiteral: number,
+): Promise<ResearchPlanState> {
+  const { result } = await Runtime.evaluate({
+    expression: buildResearchPlanStateExpression(minTurnLiteral),
+    returnByValue: true,
+  });
+  const turn = (result?.value ?? {}) as {
+    owned?: boolean;
+    planText?: boolean;
+    progressText?: boolean;
+    researchFrame?: boolean;
+  };
+  const frames = await readScopedResearchFrames(Runtime, scope, minTurnLiteral);
+  const reads = [frames.target, frames.inPage].filter(
+    (read): read is DeepResearchFrameStatus => read !== null,
+  );
+  const ownedTurn = turn.owned === true;
+  return {
+    planVisible:
+      (ownedTurn && Boolean(turn.planText || turn.progressText || turn.researchFrame)) ||
+      reads.some((read) => read.completed || read.inProgress || read.textLength > 0),
+    executionStarted:
+      (ownedTurn && turn.progressText === true) ||
+      reads.some((read) => read.completed || read.executionStarted === true),
+  };
+}
+
+/**
+ * After prompt submission, waits for this run's research plan to appear and auto-confirm
+ * (~60s countdown + 10s safety margin). A plan on screen is not a started research: the start
+ * is logged only when this run's answer or frame shows progress. When the submitted turn is
+ * unknown nothing is claimed and completion monitoring takes over.
  */
 export async function waitForResearchPlanAutoConfirm(
   Runtime: ChromeClient["Runtime"],
   logger: BrowserLogger,
+  scope: DeepResearchRunScope,
   autoConfirmWaitMs: number = DEEP_RESEARCH_AUTO_CONFIRM_WAIT_MS,
 ): Promise<void> {
-  // Phase A: Detect research plan appearance (up to 60s)
+  const minTurnLiteral = toMinTurnLiteral(scope.minTurnIndex);
+  if (minTurnLiteral < 0) {
+    logger(
+      "Research plan check skipped: the submitted turn is unknown; monitoring completion instead",
+    );
+    return;
+  }
+
+  // Phase A: Detect this run's research plan (up to 60s)
   const planDeadline = Date.now() + 60_000;
-  let planDetected = false;
-
+  let state: ResearchPlanState | null = null;
   while (Date.now() < planDeadline) {
-    const { result } = await Runtime.evaluate({
-      expression: `(() => {
-        const iframes = document.querySelectorAll('iframe');
-        const hasResearchIframe = Array.from(iframes).some(f => {
-          const rect = f.getBoundingClientRect();
-          return rect.width > 200 && rect.height > 200;
-        });
-        const assistantText = (document.querySelector(${JSON.stringify(ASSISTANT_ROLE_SELECTOR)})?.textContent || '').toLowerCase();
-        const hasResearchText = assistantText.includes('researching') ||
-          assistantText.includes('research plan') ||
-          assistantText.includes('survey') ||
-          assistantText.includes('analyze');
-        return { hasResearchIframe, hasResearchText };
-      })()`,
-      returnByValue: true,
-    });
-
-    const val = result?.value as
-      | { hasResearchIframe?: boolean; hasResearchText?: boolean }
-      | undefined;
-    if (val?.hasResearchIframe || val?.hasResearchText) {
-      planDetected = true;
-      logger("Research plan detected, waiting for auto-confirm countdown...");
+    const read = await readResearchPlanState(Runtime, scope, minTurnLiteral);
+    if (read.planVisible) {
+      state = read;
       break;
     }
     await delay(2_000);
   }
 
-  if (!planDetected) {
+  if (!state) {
     logger(
       "Warning: Research plan not detected within 60s; continuing (may have auto-confirmed already)",
     );
     return;
   }
+  logger("Research plan detected, waiting for auto-confirm countdown...");
 
-  // Phase B: Wait for auto-confirm countdown
+  // Phase B: Wait for this run's research to show progress
   const confirmStart = Date.now();
   while (Date.now() - confirmStart < autoConfirmWaitMs) {
-    const { result } = await Runtime.evaluate({
-      expression: `(() => {
-        const iframes = document.querySelectorAll('iframe');
-        const hasLargeIframe = Array.from(iframes).some(f => {
-          const rect = f.getBoundingClientRect();
-          return rect.width > 200 && rect.height > 200;
-        });
-        const text = (document.body?.innerText || '').toLowerCase();
-        const isResearching = text.includes('researching...') ||
-          text.includes('reading sources') ||
-          text.includes('considering');
-        return { hasLargeIframe, isResearching };
-      })()`,
-      returnByValue: true,
-    });
-    const val = result?.value as { hasLargeIframe?: boolean; isResearching?: boolean } | undefined;
-
-    if (val?.isResearching) {
+    if (state.executionStarted) {
       logger("Research plan confirmed, execution started");
       return;
     }
-
     await delay(5_000);
+    state = await readResearchPlanState(Runtime, scope, minTurnLiteral);
+  }
+  if (state.executionStarted) {
+    logger("Research plan confirmed, execution started");
+    return;
   }
 
   logger("Auto-confirm wait complete, proceeding to monitor research progress");
+}
+
+/**
+ * This run's Deep Research frames: the target-attach read (OOPIF) and, unless that already has
+ * a completed report, the in-page frame read (legacy/inline rendering). Raw reads, unfiltered.
+ */
+async function readScopedResearchFrames(
+  Runtime: ChromeClient["Runtime"],
+  scope: DeepResearchRunScope,
+  minTurnLiteral: number,
+): Promise<{ target: DeepResearchFrameStatus | null; inPage: DeepResearchFrameStatus | null }> {
+  const target = scope.client
+    ? ((
+        await readDeepResearchTargetResult(
+          scope.client,
+          new Set(scope.ignoredTargetKeys ?? []),
+          requiresScopedTargetOwner(minTurnLiteral, scope) ? minTurnLiteral : -1,
+        ).catch(() => null)
+      )?.read ?? null)
+    : null;
+  // A completed target read is authoritative. If the target read is missing or only
+  // in-progress, still try the in-page frame path so an incomplete target read does not
+  // suppress a completed report there (legacy/inline rendering).
+  const inPage =
+    !filterIncompleteDeepResearchRead(target)?.completed && scope.Page
+      ? ((
+          await readDeepResearchFrameResult(
+            Runtime,
+            scope.Page,
+            scope.client,
+            minTurnLiteral,
+          ).catch(() => null)
+        )?.read ?? null)
+      : null;
+  return { target, inPage };
 }
 
 /**
@@ -439,15 +553,9 @@ export async function waitForDeepResearchCompletion(
   const start = Date.now();
   let lastLogTime = start;
   let lastTextLength = 0;
-  const minTurnLiteral =
-    typeof minTurnIndex === "number" && Number.isFinite(minTurnIndex) && minTurnIndex >= 0
-      ? Math.floor(minTurnIndex)
-      : -1;
+  const minTurnLiteral = toMinTurnLiteral(minTurnIndex);
   const scopedToNewTurns = minTurnLiteral >= 0;
-  const ignoredTargetKeys = new Set(options?.ignoredTargetKeys ?? []);
-  const requireScopedTargetOwner =
-    options?.requireScopedTargetOwner === true ||
-    (scopedToNewTurns && options?.targetBaselineCaptured !== true);
+  const scope: DeepResearchRunScope = { minTurnIndex, Page, client, ...options };
   let observedResearchEvidence = false;
   let loggedIncompleteResult = false;
 
@@ -486,29 +594,12 @@ export async function waitForDeepResearchCompletion(
     // (readDeepResearchTargetResult) attaches to the iframe's own CDP target and
     // walks its nested frames, so it CAN read the report. Prefer the target path
     // and fall back to the in-page frame path for legacy/inline rendering.
-    const rawTargetResult = client
-      ? ((
-          await readDeepResearchTargetResult(
-            client,
-            ignoredTargetKeys,
-            requireScopedTargetOwner ? minTurnLiteral : -1,
-          ).catch(() => null)
-        )?.read ?? null)
-      : null;
+    const { target: rawTargetResult, inPage: rawInPageResult } = await readScopedResearchFrames(
+      Runtime,
+      scope,
+      minTurnLiteral,
+    );
     const targetResult = filterIncompleteDeepResearchRead(rawTargetResult);
-    // A completed target read is authoritative. If the target read is missing or
-    // only in-progress, still try the in-page frame path so an incomplete target
-    // read does not suppress a completed report there (legacy/inline rendering).
-    const inPageScan =
-      !targetResult?.completed && Page
-        ? await readDeepResearchFrameResult(
-            Runtime,
-            Page,
-            client,
-            scopedToNewTurns ? minTurnLiteral : -1,
-          ).catch(() => null)
-        : null;
-    const rawInPageResult = inPageScan?.read ?? null;
     const inPageResult = filterIncompleteDeepResearchRead(rawInPageResult);
     const read = pickPreferredDeepResearchRead(targetResult, inPageResult);
     // Target keys captured before submission are ignored, so a target result is
@@ -631,6 +722,8 @@ interface DeepResearchFrameTree {
 interface DeepResearchFrameStatus {
   completed: boolean;
   inProgress: boolean;
+  /** The frame shows research progress (not only a plan). */
+  executionStarted?: boolean;
   textLength: number;
   text?: string;
   html?: string;
@@ -1206,9 +1299,11 @@ function buildDeepResearchFrameStatusExpression(): string {
       reportText.length >= 40 &&
       !isPlaceholder(reportText);
     const inProgress = /researching|badanie|searching|searches|wyszukiwa|citation|cytat|source|źród|reading|completed|ukończone/i.test(rawText);
+    const executionStarted = new RegExp(${JSON.stringify(RESEARCH_PROGRESS_PATTERN.source)}, 'i').test(rawText);
     return {
       completed,
       inProgress,
+      executionStarted,
       textLength: reportText.length || rawText.trim().length,
       text: completed ? reportText : undefined,
       html: completed ? html : undefined,
@@ -1353,12 +1448,10 @@ function buildDeepResearchCompletionPollExpression(minTurnIndex: number): string
       const rect = f.getBoundingClientRect();
       return rect.width > 200 && rect.height > 200;
     });
+    const isResearchFrame = ${buildDeepResearchIframePredicate()};
     const hasScopedDeepResearchIframe = Array.from(lastTurn?.querySelectorAll?.('iframe') || []).some(f => {
       const rect = f.getBoundingClientRect();
-      const descriptor = String(f.getAttribute('src') || '') + ' ' + String(f.getAttribute('name') || '');
-      return rect.width > 200 && rect.height > 200 &&
-        (/connector_openai_deep_research|deep-research/i.test(descriptor) ||
-          String(f.getAttribute('title') || '').trim().toLowerCase() === ${JSON.stringify(DEEP_RESEARCH_FRAME_TITLE.toLowerCase())});
+      return rect.width > 200 && rect.height > 200 && isResearchFrame(f);
     });
     const hasActiveScopedResearch = scopedToNewTurns && Boolean(lastTurn) &&
       hasScopedDeepResearchIframe &&

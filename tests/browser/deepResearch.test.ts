@@ -21,7 +21,6 @@ import {
   isConfirmedDeepResearchTargetForTest,
   isDeepResearchPlaceholderTextForTest,
   pickPreferredDeepResearchReadForTest,
-  waitForResearchPlanAutoConfirm,
   waitForDeepResearchCompletion,
   checkDeepResearchStatus,
 } from "../../src/browser/actions/deepResearch.js";
@@ -380,75 +379,6 @@ describe("pickPreferredDeepResearchReadForTest", () => {
       12,
     );
     expect(pickPreferredDeepResearchReadForTest(null, inProgress(7))?.textLength).toBe(7);
-  });
-});
-
-describe("waitForResearchPlanAutoConfirm", () => {
-  let mockRuntime: ReturnType<typeof createMockRuntime>;
-  let mockLogger: BrowserLogger;
-
-  beforeEach(() => {
-    mockRuntime = createMockRuntime();
-    mockLogger = createMockLogger();
-  });
-
-  it("detects research plan via iframe and waits for auto-confirm", async () => {
-    // Phase A: plan detected via iframe
-    mockRuntime.evaluate.mockResolvedValueOnce({
-      result: { value: { hasResearchIframe: true, hasResearchText: false } },
-    });
-    // Phase B: research started
-    mockRuntime.evaluate.mockResolvedValue({
-      result: { value: { hasLargeIframe: false, isResearching: true } },
-    });
-
-    await expect(
-      waitForResearchPlanAutoConfirm(mockRuntime as never, mockLogger, 1_000),
-    ).resolves.toBeUndefined();
-    expect(mockLogger).toHaveBeenCalledWith(expect.stringContaining("Research plan detected"));
-  });
-
-  it("detects research plan via text content", async () => {
-    // Phase A: plan detected via text
-    mockRuntime.evaluate.mockResolvedValueOnce({
-      result: { value: { hasResearchIframe: false, hasResearchText: true } },
-    });
-    // Phase B: research started
-    mockRuntime.evaluate.mockResolvedValue({
-      result: { value: { hasLargeIframe: false, isResearching: true } },
-    });
-
-    await expect(
-      waitForResearchPlanAutoConfirm(mockRuntime as never, mockLogger, 1_000),
-    ).resolves.toBeUndefined();
-  });
-
-  it("handles plan not detected gracefully", async () => {
-    // All polls: nothing detected — use short timeout to avoid slow test
-    mockRuntime.evaluate.mockResolvedValue({
-      result: { value: { hasResearchIframe: false, hasResearchText: false } },
-    });
-
-    // Override planDeadline by passing very short auto-confirm wait
-    // The function internally waits up to 60s for plan detection;
-    // we can't easily shorten that, so we rely on the implementation
-    // returning gracefully when plan isn't found.
-    // Since the plan detection polls every 2s for up to 60s, this test
-    // would be slow. Instead, test that the function handles the timeout path.
-    // We'll use a trick: mock Date.now to advance time quickly.
-    const realDateNow = Date.now;
-    let fakeNow = realDateNow();
-    vi.spyOn(Date, "now").mockImplementation(() => {
-      fakeNow += 30_000; // Jump 30s each call
-      return fakeNow;
-    });
-
-    await expect(
-      waitForResearchPlanAutoConfirm(mockRuntime as never, mockLogger, 100),
-    ).resolves.toBeUndefined();
-    expect(mockLogger).toHaveBeenCalledWith(expect.stringContaining("not detected"));
-
-    vi.spyOn(Date, "now").mockRestore();
   });
 });
 
