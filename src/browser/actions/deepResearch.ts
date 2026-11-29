@@ -486,6 +486,10 @@ export async function waitForResearchPlanAutoConfirm(
     await delay(5_000);
     state = await readResearchPlanState(Runtime, scope, minTurnLiteral);
   }
+  if (state.executionStarted) {
+    logger("Research plan confirmed, execution started");
+    return;
+  }
 
   logger("Auto-confirm wait complete, proceeding to monitor research progress");
 }

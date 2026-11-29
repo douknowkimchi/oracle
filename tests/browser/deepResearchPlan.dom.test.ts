@@ -104,7 +104,10 @@ describe.skipIf(!chromePath)("research plan wait in a real browser", () => {
   });
 
   test("a plan only in this run's answer is detected; without progress no start is logged", async () => {
-    await show("A plain earlier answer.", reportFrame("plan", "Research plan<br>Start research"));
+    await show(
+      "A plain earlier answer.",
+      reportFrame("deep-research-plan", "Research plan<br>Start research"),
+    );
     await waitPlan();
     expect(said("Research plan detected")).toBe(true);
     expect(said("execution started")).toBe(false);
@@ -132,6 +135,31 @@ describe.skipIf(!chromePath)("research plan wait in a real browser", () => {
     expect(said("execution started")).toBe(true);
     // Started only after the change, not from the older frame's progress at the first read.
     expect(polls).toBeGreaterThanOrEqual(3);
+  });
+
+  test("a plain iframe in this run's answer is not a plan", async () => {
+    await show("A plain earlier answer.", `A normal answer ${genericFrame}`);
+    await waitPlan();
+    expect(said("not detected within 60s")).toBe(true);
+    expect(said("Research plan detected")).toBe(false);
+  });
+
+  test("progress that shows at the last confirm read still counts as a start", async () => {
+    await show("A plain earlier answer.", reportFrame("deep-research-late", "Research plan"));
+    const started = clock.now;
+    clock.onDelay = async (now) => {
+      // Phase B ends 70s after the plan was seen; progress shows on the read at that moment.
+      if (now - started < 70_000) return;
+      await page.evaluate(() => {
+        const frame = document.querySelector<HTMLIFrameElement>(
+          'iframe[name="deep-research-late"]',
+        );
+        if (frame?.contentDocument) frame.contentDocument.body.textContent = "Reading sources";
+      });
+    };
+    await waitPlan();
+    expect(said("execution started")).toBe(true);
+    expect(said("Auto-confirm wait complete")).toBe(false);
   });
 
   test("progress text in this run's answer starts the research", async () => {
