@@ -1735,6 +1735,21 @@ describe("exact model selection on the observed picker (GPT-6)", () => {
       expect(dom.checkedModels()).toEqual(["GPT-6.2"]);
       expect(dom.clicks.filter((label) => label.startsWith("GPT-"))).toEqual([]);
     });
+
+    it("fails without clicking any model when the row stays clickable but never holds still", async () => {
+      const { dom, Runtime, Input, logger, logs } = setupPicker({
+        models: [{ label: "GPT-6.2" }, { label: "GPT-6" }],
+        checkedModel: "GPT-6.2",
+        advancedMovingRows: ["GPT-6"],
+      });
+
+      await expect(
+        ensureModelSelection(Runtime, "GPT-6", logger, "select", { input: Input }),
+      ).rejects.toThrow(/option not clickable/);
+      expect(dom.checkedModels()).toEqual(["GPT-6.2"]);
+      expect(dom.clicks.filter((label) => label.startsWith("GPT-"))).toEqual([]);
+      expect(logs.join("\n")).toContain('"settled":false');
+    });
   });
 
   describe("rows with a stacked subtitle (observed 2026-11-29)", () => {

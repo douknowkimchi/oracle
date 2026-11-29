@@ -88,7 +88,7 @@ export class FakeElement {
     if (!this.isConnected || !this.dom.isRendered(this)) {
       return { left: 0, top: 0, width: 0, height: 0 };
     }
-    return { left: this.serial * 10, top: 100, width: 8, height: 8 };
+    return { left: this.serial * 10, top: 100 + this.dom.topShift(this), width: 8, height: 8 };
   }
 
   descendants(): FakeElement[] {
@@ -216,6 +216,8 @@ export interface FakePickerOptions {
    * hit tests after the switch with the menu (Infinity: it never becomes clickable).
    */
   advancedClippedRows?: { labels: string[]; lookups: number };
+  /** Listed rows move down one step on every page read while the view is advanced. */
+  advancedMovingRows?: string[];
   /** Effort row locked even in the simple view (data-locked="true"). */
   sliderAlwaysDisabled?: boolean;
   /** Power row carries aria-disabled="true" while the view is simple. */
@@ -265,6 +267,7 @@ export class FakePickerDom {
   readonly listItem: FakeElement | null = null;
   menuOpen = false;
   private clippedLookups = new Map<string, number>();
+  private frame = 0;
   private revertCount = 0;
   private ceilingRefusals = 0;
   private flashed = false;
@@ -397,6 +400,13 @@ export class FakePickerDom {
   nextSerial(): number {
     this.serialCounter += 1;
     return this.serialCounter;
+  }
+
+  /** Vertical offset of a moving row (advancedMovingRows) at the current page read. */
+  topShift(node: FakeElement): number {
+    if (this.view !== "advanced") return 0;
+    const row = this.modelRows.find(({ row: candidate }) => candidate === node);
+    return row && this.options.advancedMovingRows?.includes(row.label) ? this.frame : 0;
   }
 
   isRendered(node: FakeElement): boolean {
@@ -663,6 +673,7 @@ export class FakePickerDom {
 
   /** Evaluates a page expression against this DOM the way Runtime.evaluate would. */
   async evaluate(expression: string): Promise<unknown> {
+    this.frame += 1;
     if (this.pendingKeyEffect && this.pendingReads >= 1) {
       const apply = this.pendingKeyEffect;
       this.pendingKeyEffect = null;

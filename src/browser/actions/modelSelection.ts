@@ -228,6 +228,8 @@ async function selectExactModel(
   }
   // Model rows are covered in the simple view; the view toggle exposes them.
   let state = opened;
+  /** False while the target row has not held one clickable point since the view switched. */
+  let targetSettled = true;
   if (state.view !== "advanced") {
     if (!state.viewToggle?.hit) {
       await closePicker(Runtime, Input);
@@ -237,16 +239,17 @@ async function selectExactModel(
     // Observed 2026-11-29: the menu grows to the advanced height after the view switches, so
     // lower rows stay clipped for a moment. Wait (bounded) until the target row itself is
     // clickable at the same point on two reads in a row, so the click does not land mid-motion;
-    // a row that never settles still fails below.
+    // a row that never settles fails below without a model click.
+    targetSettled = false;
     let previous: { x: number; y: number } | null = null;
     state = await waitForPickerState(Runtime, (next) => {
       const target =
         next.menuBound && next.view === "advanced"
           ? next.rows.find((row) => row.title === label && row.hit)
           : undefined;
-      const settled = target !== undefined && previous?.x === target.x && previous.y === target.y;
+      targetSettled = target !== undefined && previous?.x === target.x && previous.y === target.y;
       previous = target ? { x: target.x, y: target.y } : null;
-      return settled;
+      return targetSettled;
     });
     if (!state.menuBound || state.view !== "advanced") {
       await closePicker(Runtime, Input);
@@ -258,9 +261,13 @@ async function selectExactModel(
     await closePicker(Runtime, Input);
     return advanced.failure;
   }
-  if (!advanced.target.hit) {
+  if (!advanced.target.hit || !targetSettled) {
     await closePicker(Runtime, Input);
-    return pickerFailure("option-not-clickable", { view: state.view, ...state.diagnostic });
+    return pickerFailure("option-not-clickable", {
+      view: state.view,
+      settled: targetSettled,
+      ...state.diagnostic,
+    });
   }
   await clickPoint(Input, advanced.target);
   // Observed: the menu stays open and returns to the simple view; a closing menu is handled too.
