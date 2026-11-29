@@ -166,17 +166,31 @@ function buildPickerStateExpression(): string {
     // Observed row: div[role=menuitemradio] > div[data-menu-row-content="true"] > span(title)
     // (+ checkmark svg). The title counts only when that is the row's single content block with a
     // single span and the span's text is the whole row text; any other shape has no title.
+    // Observed 2026-11-29: a row with a subtitle ("Leaving on ...") stacks its lines instead,
+    // content > div > span(title) + span(subtitle). There the title is the first of exactly two
+    // non-empty lines, and the two lines must be the whole row text.
     const rowTitle = (row) => {
       const blocks = Array.from(row.children || []).filter(
         (child) => child.getAttribute?.('data-menu-row-content') === 'true',
       );
       if (blocks.length !== 1) return null;
-      const spans = Array.from(blocks[0].children || []).filter(
-        (child) => String(child.tagName || '').toLowerCase() === 'span',
-      );
-      if (spans.length !== 1) return null;
-      const title = pickerText(spans[0].textContent);
-      return title && title === pickerText(row.textContent) ? title : null;
+      const tagged = (node, tag) =>
+        Array.from(node.children || []).filter(
+          (child) => String(child.tagName || '').toLowerCase() === tag,
+        );
+      const rowText = pickerText(row.textContent);
+      const spans = tagged(blocks[0], 'span');
+      if (spans.length === 1) {
+        const title = pickerText(spans[0].textContent);
+        return title && title === rowText ? title : null;
+      }
+      const stacks = tagged(blocks[0], 'div');
+      if (spans.length !== 0 || stacks.length !== 1) return null;
+      const lines = Array.from(stacks[0].children || []);
+      if (lines.length !== 2 || tagged(stacks[0], 'span').length !== 2) return null;
+      const [title, subtitle] = lines.map((line) => pickerText(line.textContent));
+      if (!title || !subtitle) return null;
+      return pickerText(lines[0].textContent + lines[1].textContent) === rowText ? title : null;
     };
     const composer = pickerComposerForm();
     const empty = {

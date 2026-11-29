@@ -1707,6 +1707,82 @@ describe("exact model selection on the observed picker (GPT-6)", () => {
     });
   });
 
+  describe("rows with a stacked subtitle (observed 2026-11-29)", () => {
+    const retiringSol = {
+      label: "GPT-5.6 Sol",
+      stackedLines: ["GPT-5.6 Sol", "Leaving on December 23"],
+    };
+
+    it("selects GPT-6 when another row carries a subtitle", async () => {
+      const { dom, Runtime, Input, logger } = setupPicker({
+        models: [{ label: "GPT-6.2" }, { label: "GPT-6" }, retiringSol],
+        checkedModel: "GPT-6.2",
+      });
+
+      await expect(
+        ensureModelSelection(Runtime, "GPT-6", logger, "select", { input: Input }),
+      ).resolves.toMatchObject({ resolvedLabel: "GPT-6", status: "switched", verified: true });
+      expect(dom.checkedModels()).toEqual(["GPT-6"]);
+    });
+
+    it("reads the subtitled row by its first line only", async () => {
+      const { Runtime, Input } = setupPicker({
+        models: [{ label: "GPT-6" }, retiringSol],
+        checkedModel: "GPT-5.6 Sol",
+      });
+
+      await expect(readModelSubmenuSelection(Runtime, Input, "GPT-5.6 Sol")).resolves.toMatchObject(
+        { ok: true, targetChecked: true, checkedLabels: ["GPT-5.6 Sol"] },
+      );
+    });
+
+    it("never takes the subtitle line as the title", async () => {
+      for (const stackedLines of [
+        ["", "GPT-6"],
+        ["GPT-6 mini", "GPT-6"],
+      ]) {
+        const { dom, Runtime, Input, logger } = setupPicker({
+          models: [{ label: stackedLines[0], stackedLines }, { label: "GPT-5.6 Sol" }],
+          checkedModel: "GPT-5.6 Sol",
+        });
+
+        await expect(
+          ensureModelSelection(Runtime, "GPT-6", logger, "select", { input: Input }),
+        ).rejects.toThrow(/option not found/);
+        expect(dom.checkedModels()).toEqual(["GPT-5.6 Sol"]);
+      }
+    });
+
+    it("rejects a stack that is not exactly a title and a subtitle", async () => {
+      for (const stackedLines of [["GPT-6"], ["GPT-6", "Newest", "Fast"], ["GPT-6", ""]]) {
+        const { Runtime, Input } = setupPicker({
+          models: [{ label: "GPT-6", stackedLines }, { label: "GPT-5.6 Sol" }],
+          checkedModel: "GPT-6",
+        });
+
+        await expect(readModelSubmenuSelection(Runtime, Input, "GPT-6")).resolves.toMatchObject({
+          ok: false,
+          failure: { reason: "option-not-found" },
+        });
+      }
+    });
+
+    it("rejects a subtitled row with text outside the stack", async () => {
+      const { Runtime, Input } = setupPicker({
+        models: [
+          { label: "GPT-6", stackedLines: ["GPT-6", "Newest"], descriptionOutside: "Pro" },
+          { label: "GPT-5.6 Sol" },
+        ],
+        checkedModel: "GPT-6",
+      });
+
+      await expect(readModelSubmenuSelection(Runtime, Input, "GPT-6")).resolves.toMatchObject({
+        ok: false,
+        failure: { reason: "option-not-found" },
+      });
+    });
+  });
+
   it("fails when the click does not change the checked row", async () => {
     const { Runtime, Input, logger, logs } = setupPicker({
       checkedModel: "GPT-5.6 Sol",
