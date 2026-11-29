@@ -170,6 +170,11 @@ export interface FakeModelRow {
   descriptionSpan?: string;
   /** Extra block outside the row content (text not covered by the title). */
   descriptionOutside?: string;
+  /**
+   * Observed 2026-11-29 for a retiring model: content > div > span(title) + span(subtitle).
+   * Each entry is one stacked line; the first is the label, unless `label` is "".
+   */
+  stackedLines?: string[];
 }
 
 export interface FakePickerOptions {
@@ -341,9 +346,15 @@ export class FakePickerDom {
     for (const model of options.models ?? [{ label: "GPT-6" }, { label: "GPT-5.6 Sol" }]) {
       const row = el("div", { role: "menuitemradio", "aria-checked": "false" });
       const content = el("div", { "data-menu-row-content": "true" });
-      const title = el("span", {}, model.titleParts ? "" : model.label);
-      for (const part of model.titleParts ?? []) title.append(el("span", {}, part));
-      content.append(title);
+      if (model.stackedLines) {
+        const stack = el("div", {});
+        for (const line of model.stackedLines) stack.append(el("span", {}, line));
+        content.append(stack);
+      } else {
+        const title = el("span", {}, model.titleParts ? "" : model.label);
+        for (const part of model.titleParts ?? []) title.append(el("span", {}, part));
+        content.append(title);
+      }
       if (model.descriptionSpan !== undefined)
         content.append(el("span", {}, model.descriptionSpan));
       row.append(content);
